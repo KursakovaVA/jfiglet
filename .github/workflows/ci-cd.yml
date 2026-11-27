@@ -32,11 +32,11 @@ jobs:
             path: target/jfiglet-*.jar
             retention-days: 5
 
-    test:
-      name: Проверка JAR и запуск модульных тестов
-      needs: build-and-package
-      runs-on: ubuntu-latest
-      steps:
+  test:
+    name: Проверка JAR и запуск модульных тестов
+    needs: build-and-package
+    runs-on: ubuntu-latest
+    steps:
         - name: Загрузить исходный код
           uses: actions/checkout@v4
 
