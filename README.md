@@ -108,9 +108,3 @@ First I wrapped http://artii.herokuapp.com/ which is based on the artii gem
 I found 2 java implementations:
 - http://www.jave.de/eclipse/figlet/index.html its not just FIGlet its  much more, includes swing editor and so ...
 - http://www.rigaut.com/benoit/CERN/FigletJava/ it contains a single class implementation, so i choose this one.
-
-
-## Todo
-
-- vertical *smush*-ing
-- add more fonts: first i wanted to keep it small, but want to deliver a couple of fonts included in the jar, or maybe as a separate maven dependency
