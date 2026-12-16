@@ -129,7 +129,7 @@ jobs:
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           version: 'v0.77.0'
-          scan-type: 'fs'
+          scan-type: 'rootfs'
           scan-ref: 'target/dependency'
           scanners: 'vuln'
           format: 'json'
