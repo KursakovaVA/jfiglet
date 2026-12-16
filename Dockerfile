@@ -7,6 +7,7 @@ RUN mvn -B package -DskipTests
 
 FROM eclipse-temurin:17-jre-alpine AS runtime
 WORKDIR /app
+RUN apk upgrade --no-cache
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
 COPY --from=builder --chown=appuser:appgroup /build/target/*.jar jfiglet.jar
 USER appuser
