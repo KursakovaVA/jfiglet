@@ -1,102 +1,335 @@
-name: JFiglet CI
+name: JFiglet CI/CD
 
 on:
   push:
     branches: [ "master" ]
   pull_request:
     branches: [ "master" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jfiglet-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   build-and-package:
     name: Сборка и сохранение JAR
     runs-on: ubuntu-latest
     steps:
-        - name: Загрузить исходный код
-          uses: actions/checkout@v4
+      - name: Загрузить исходный код
+        uses: actions/checkout@v7
 
-        - name: Установить JDK 17 и включить кэш Maven
-          uses: actions/setup-java@v4
-          with:
-            java-version: '17'
-            distribution: 'temurin'
-            cache: 'maven'
-            cache-dependency-path: pom.xml
+      - name: Установить JDK 17 и включить кэш Maven
+        uses: actions/setup-java@v6
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'maven'
+          cache-dependency-path: pom.xml
 
-        - name: Собрать исполняемый JAR
-          run:  mvn --batch-mode --no-transfer-progress clean package -DskipTests
+      - name: Собрать исполняемый JAR
+        run:  mvn --batch-mode --no-transfer-progress clean package -DskipTests
 
-        - name: Сохранить JAR как артефакт
-          uses: actions/upload-artifact@v4
-          with:
-            name: jfiglet
-            path: target/jfiglet-*.jar
-            retention-days: 5
+      - name: Сохранить JAR как артефакт
+        uses: actions/upload-artifact@v7
+        with:
+          name: jfiglet
+          path: target/jfiglet-*.jar
+          if-no-files-found: error
+          retention-days: 5
+          overwrite: true
 
   test:
     name: Проверка JAR и запуск модульных тестов
     needs: build-and-package
     runs-on: ubuntu-latest
     steps:
-        - name: Загрузить исходный код
-          uses: actions/checkout@v4
+      - name: Загрузить исходный код
+        uses: actions/checkout@v7
 
-        - name: Установить JDK 17 и включить кэш Maven
-          uses: actions/setup-java@v4
-          with:
-            java-version: '17'
-            distribution: 'temurin'
-            cache: 'maven'
-            cache-dependency-path: pom.xml
+      - name: Установить JDK 17 и включить кэш Maven
+        uses: actions/setup-java@v6
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'maven'
+          cache-dependency-path: pom.xml
 
-        - name: Скачать JAR из артефакта сборки
-          uses: actions/download-artifact@v4
-          with:
-            name: jfiglet
-            path: artifact/
+      - name: Скачать JAR из артефакта сборки
+        uses: actions/download-artifact@v8
+        with:
+          name: jfiglet
+          path: artifact/
 
-        - name: Проверить создание баннера скачанным JAR
-          run: |
-            java -jar artifact/jfiglet-*.jar -o banner.txt HELLO
-            grep -q '[^[:space:]]' banner.txt
+      - name: Проверить создание баннера скачанным JAR
+        run: |
+          java -jar artifact/jfiglet-*.jar -o banner.txt HELLO
+          grep -q '[^[:space:]]' banner.txt
 
-        - name: Запустить модульные тесты
-          run: mvn --batch-mode --no-transfer-progress test
+      - name: Запустить модульные тесты
+        run: mvn --batch-mode --no-transfer-progress clean verify
 
-  docker:
-    name: Сборка и публикация Docker-образа
-    needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+      - name: Сохранить отчёты JUnit и JaCoCo
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-test-reports
+          path: |
+            target/surefire-reports/
+            target/site/jacoco/
+          overwrite: true
+  sast:
+    name: Статический анализ кода — Semgrep
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep:1.189.0
+    steps:
+      - name: Загрузить исходный код
+        uses: actions/checkout@v7
+
+      - name: Запустить Semgrep
+        run: |
+          semgrep scan --config p/java --error --strict \
+            --metrics=off --json src/main/java \
+            | jq '{findings: [.results[] | {check_id, path, start, severity: .extra.severity}], errors_count: (.errors | length)}' \
+            > semgrep-report.json
+      - name: Сохранить отчёт SAST
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sast-report
+          path: semgrep-report.json
+          overwrite: true
+
+  sca:
+    name: Анализ зависимостей — Trivy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Загрузить исходный код
+        uses: actions/checkout@v7
+
+      - name: Установить JDK 17 и включить кэш Maven
+        uses: actions/setup-java@v6
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'maven'
+
+      - name: Скачать прямые и транзитивные зависимости Maven
+        run: mvn --batch-mode --no-transfer-progress dependency:copy-dependencies -DincludeScope=test -Dmdep.prependGroupId=true
+
+      - name: Проверить зависимости с помощью Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: 'v0.77.0'
+          scan-type: 'rootfs'
+          scan-ref: 'target/dependency'
+          scanners: 'vuln'
+          format: 'json'
+          output: 'sca-report.json'
+          list-all-pkgs: 'true'
+          severity: 'HIGH,CRITICAL'
+          exit-code: '1'
+
+      - name: Сохранить отчёт SCA
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sca-report
+          path: sca-report.json
+          overwrite: true
+
+  secret-scan:
+    name: Поиск секретов — Gitleaks
     runs-on: ubuntu-latest
     permissions:
-        contents: read
-        packages: write
+      contents: read
+      pull-requests: read
     steps:
-        - name: Загрузить исходный код
-          uses: actions/checkout@v4
+      - name: Загрузить исходный код и историю Git
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
-        - name: Войти в GitHub Container Registry
-          uses: docker/login-action@v4
-          with:
-            registry: ghcr.io
-            username: ${{ github.actor }}
-            password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Запустить Gitleaks
+        uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: 'false'
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: 'false'
+          GITLEAKS_ENABLE_SUMMARY: 'true'
 
-        - name: Сформировать тег по коммиту
-          id: meta
-          uses: docker/metadata-action@v6
-          with:
-            images: ghcr.io/${{ github.repository }}
-            tags: type=sha,format=short,prefix=sha-
+  docker:
+    name: Сборка Docker-образа, E2E и проверка безопасности
+    needs: [ test, sast, sca, secret-scan ]
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      image_tag: ${{ steps.meta.outputs.tags }}
+    steps:
+      - name: Загрузить исходный код
+        uses: actions/checkout@v7
 
-        - name: Настроить Docker Buildx
-          uses: docker/setup-buildx-action@v4
+      - name: Сформировать тег по коммиту
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: type=sha,format=short,prefix=sha-
 
-        - name: Собрать Docker-образ и отправить в GHCR
-          uses: docker/build-push-action@v7
-          with:
-            context: .
-            push: true
-            provenance: false
-            tags: ${{ steps.meta.outputs.tags }}
-            labels: ${{ steps.meta.outputs.labels }}
+      - name: Настроить Docker Buildx
+        uses: docker/setup-buildx-action@v4
 
+      - name: Собрать Docker-образ без публикации
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/arm64
+          pull: true
+          push: false
+          load: true
+          provenance: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+      - name: Запустить тестовый контейнер
+        env:
+          IMAGE_TAG: ${{ steps.meta.outputs.tags }}
+        run: docker run -d --name jfiglet-test -p 127.0.0.1:8080:8080 "$IMAGE_TAG"
+
+      - name: Запустить E2E-тесты
+        run: |
+          mkdir -p target/e2e-results
+          bash src/test/e2e/e2e.sh http://127.0.0.1:8080 2>&1 | tee target/e2e-results/report.log
+
+      - name: Удалить тестовый контейнер
+        if: always()
+        run: docker rm -f jfiglet-test || true
+
+      - name: Сохранить отчёты E2E
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-test-reports
+          path: target/e2e-results/
+          overwrite: true
+
+      - name: Проверить Docker-образ — Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: 'v0.77.0'
+          image-ref: ${{ steps.meta.outputs.tags }}
+          scanners: 'vuln'
+          format: 'table'
+          output: 'trivy-report.txt'
+          severity: 'HIGH,CRITICAL'
+          exit-code: '1'
+
+      - name: Сохранить отчёт Trivy
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: trivy-report
+          path: trivy-report.txt
+          overwrite: true
+
+      - name: Экспортировать проверенный Docker-образ
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        env:
+          IMAGE_TAG: ${{ steps.meta.outputs.tags }}
+        run: docker save -o jfiglet.tar "$IMAGE_TAG"
+
+      - name: Сохранить проверенный образ как артефакт
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tested-docker-image
+          path: jfiglet.tar
+          if-no-files-found: error
+          retention-days: 5
+          overwrite: true
+
+  publish:
+    name: Публикация Docker-образа в GHCR
+    needs: docker
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image_ref: ${{ steps.push.outputs.image_ref }}
+    steps:
+      - name: Скачать проверенный Docker-образ
+        uses: actions/download-artifact@v8
+        with:
+          name: tested-docker-image
+
+      - name: Загрузить Docker-образ
+        run: docker load -i jfiglet.tar
+
+      - name: Войти в GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Опубликовать проверенный образ
+        id: push
+        env:
+          IMAGE_TAG: ${{ needs.docker.outputs.image_tag }}
+        run: |
+          docker push "$IMAGE_TAG"
+          echo "image_ref=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE_TAG")" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Деплой через Ansible
+    needs: publish
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    runs-on: [self-hosted, linux, ARM64, deploy]
+    environment: production
+
+    steps:
+      - name: Загрузить исходный код
+        uses: actions/checkout@v7
+
+      - name: Настроить Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Установить Ansible
+        run: |
+          pip install 'ansible-core~=2.20.0'
+          ansible-galaxy collection install -r ansible/requirements.yml
+
+      - name: Настроить SSH-ключ
+        uses: webfactory/ssh-agent@v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+          log-public-key: false
+
+      - name: Добавить ключ сервера
+        env:
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Развернуть приложение
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          IMAGE_REF: ${{ needs.publish.outputs.image_ref }}
+          ANSIBLE_HOST_KEY_CHECKING: 'True'
+        run: |
+          ansible-playbook -i ansible/inventory.yml ansible/deploy.yml
+          ansible-playbook -i ansible/inventory.yml ansible/deploy.yml
