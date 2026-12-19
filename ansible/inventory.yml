@@ -1,0 +1,8 @@
+---
+all:
+  hosts:
+    deployment:
+      ansible_host: "{{ lookup('ansible.builtin.env', 'SSH_HOST') }}"
+      ansible_user: "{{ lookup('ansible.builtin.env', 'SSH_USER') }}"
+      ansible_port: 22
+      ansible_python_interpreter: /usr/bin/python3

@@ -1,0 +1,71 @@
+---
+- name: Deploy JFiglet on remote Linux server
+  hosts: deployment
+  gather_facts: false
+
+  vars:
+    image_ref: "{{ lookup('ansible.builtin.env', 'IMAGE_REF') }}"
+    expected_banner: >-
+      {{ lookup('ansible.builtin.file', playbook_dir + '/../src/test/e2e/expected/hello.txt', rstrip=False) }}
+
+  tasks:
+    - name: Check SSH connection
+      ansible.builtin.ping:
+
+    - name: Install Docker and required packages
+      become: true
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - python3-requests
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Enable and start Docker
+      become: true
+      ansible.builtin.systemd_service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Run the published JFiglet image
+      become: true
+      community.docker.docker_container:
+        name: jfiglet
+        image: "{{ image_ref }}"
+        state: started
+        pull: missing
+        recreate: false
+        restart: false
+        restart_policy: unless-stopped
+        published_ports:
+          - '8080:8080'
+
+    - name: Wait for remote HTTP health check
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/health
+        status_code: 200
+        return_content: true
+        use_proxy: false
+        timeout: 5
+      register: health
+      until: (health.status | default(0)) == 200 and (health.content | default('') | trim) == 'OK'
+      retries: 20
+      delay: 2
+
+    - name: Request HELLO banner from remote application
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/figlet?text=HELLO
+        status_code: 200
+        return_content: true
+        use_proxy: false
+        timeout: 10
+      register: banner
+
+    - name: Verify the remote banner against the committed fixture
+      ansible.builtin.assert:
+        that:
+          - banner.content.replace('\r', '').rstrip('\n') == expected_banner.replace('\r', '').rstrip('\n')
+        fail_msg: The deployed application returned an unexpected banner
+        success_msg: Remote E2E smoke test passed

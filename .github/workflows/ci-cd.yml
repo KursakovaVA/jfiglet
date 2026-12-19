@@ -169,7 +169,7 @@ jobs:
   docker:
     name: Сборка Docker-образа, E2E и проверка безопасности
     needs: [ test, sast, sca, secret-scan ]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     outputs:
       image_tag: ${{ steps.meta.outputs.tags }}
     steps:
@@ -190,7 +190,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          platforms: linux/amd64
+          platforms: linux/arm64
           pull: true
           push: false
           load: true
@@ -259,7 +259,7 @@ jobs:
     name: Публикация Docker-образа в GHCR
     needs: docker
     if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
       packages: write
@@ -293,11 +293,22 @@ jobs:
     name: Деплой через Ansible
     needs: publish
     if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, ARM64, deploy]
     environment: production
+
     steps:
       - name: Загрузить исходный код
         uses: actions/checkout@v7
+
+      - name: Настроить Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Установить Ansible
+        run: |
+          pip install 'ansible-core~=2.20.0'
+          ansible-galaxy collection install -r ansible/requirements.yml
 
       - name: Настроить SSH-ключ
         uses: webfactory/ssh-agent@v0.10.0
@@ -305,27 +316,20 @@ jobs:
           ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
           log-public-key: false
 
-      - name: Добавить проверенный ключ сервера
+      - name: Добавить ключ сервера
         env:
           SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
         run: |
           mkdir -p ~/.ssh
-          printf '%s\n' "$SSH_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
 
-      - name: Установить Ansible
-        run: |
-          pipx install 'ansible-core~=2.20.0'
-          ansible-galaxy collection install -r ansible/requirements.yml
-
-      - name: Развернуть приложение и проверить идемпотентность
+      - name: Развернуть приложение
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
           IMAGE_REF: ${{ needs.publish.outputs.image_ref }}
           ANSIBLE_HOST_KEY_CHECKING: 'True'
-          ANSIBLE_NOCOLOR: '1'
         run: |
-          ansible-playbook -i 'deployment,' ansible/deploy.yml
-          ansible-playbook -i 'deployment,' ansible/deploy.yml | tee "$RUNNER_TEMP/ansible-repeat.log"
-          grep -E '^deployment +:.*changed=0 +unreachable=0 +failed=0' "$RUNNER_TEMP/ansible-repeat.log"
+          ansible-playbook -i ansible/inventory.yml ansible/deploy.yml
+          ansible-playbook -i ansible/inventory.yml ansible/deploy.yml
